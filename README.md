@@ -22,4 +22,5 @@ npm run deploy
 ## Status
 - [x] Step 1: D1 schema (migrations/)
 - [x] Step 2: Auth (register, login, refresh, logout, me, forgot/reset password)
-- [ ] Step 3: Properties, units, tenants, leases
+- [x] Step 3: Properties, units, tenants (invite flow), leases (activate/terminate/renew)
+- [ ] Step 4: Invoicing engine, payments, receipts
