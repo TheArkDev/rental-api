@@ -1,0 +1,11 @@
+[[d1_databases]]
+binding = "DB"
+database_name = "rental-db"
+database_id = "1e98e0a0-286b-4348-a381-618a16e38553"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "rental-files"
+
+[triggers]
+crons = ["0 5 * * *"]   # daily: generate invoices, apply late fees, send reminders
