@@ -1,3 +1,10 @@
+name = "rental-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+ENVIRONMENT = "development"   # set to "production" in prod
+
 [[d1_databases]]
 binding = "DB"
 database_name = "rental-db"
@@ -8,4 +15,4 @@ binding = "FILES"
 bucket_name = "rental-files"
 
 [triggers]
-crons = ["0 5 * * *"]   # daily: generate invoices, apply late fees, send reminders
+crons = ["0 5 * * *"]
