@@ -4,6 +4,10 @@ import { secureHeaders } from 'hono/secure-headers';
 import type { AppEnv } from './types';
 import { HttpError } from './lib/errors';
 import authRoutes from './routes/auth';
+import propertyRoutes from './routes/properties';
+import unitRoutes from './routes/units';
+import tenantRoutes from './routes/tenants';
+import leaseRoutes from './routes/leases';
 
 const app = new Hono<AppEnv>();
 
@@ -13,7 +17,10 @@ app.use('/api/*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-T
 app.get('/health', (c) => c.json({ ok: true, ts: new Date().toISOString() }));
 
 app.route('/api/auth', authRoutes);
-// Step 3: properties, units, tenants, leases mount here
+app.route('/api/properties', propertyRoutes);
+app.route('/api/units', unitRoutes);
+app.route('/api/tenants', tenantRoutes);
+app.route('/api/leases', leaseRoutes);
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Route not found' } }, 404));
 
