@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
 import type { AppEnv } from './types';
@@ -30,22 +31,31 @@ const app = new Hono<AppEnv>();
 app.use('*', secureHeaders());
 app.use('/api/*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-Type'], allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] })); // tighten for Flutter web
 
-app.get('/health', (c) => c.json({ ok: true, ts: new Date().toISOString() }));
+// (kept for compatibility; same answer as /api/health)
 
-// Public liveness + schema check: GET /api/health -> { ok, schemaUpToDate }
-app.get('/api/health', async (c) => {
+// Public liveness + schema check. `build` changes whenever the API code changes, so you can tell what is deployed.
+const BUILD = '2026-12-02.3';
+const health = async (c: Context<AppEnv>) => {
   let schemaUpToDate = false;
+  let detail: string | undefined;
   try {
     const row = await c.env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM pragma_table_info('payments') WHERE name = 'kind') AS kind,
               (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'announcements') AS ann`,
     ).first<{ kind: number; ann: number }>();
     schemaUpToDate = !!row && row.kind > 0 && row.ann > 0;
-  } catch {
-    schemaUpToDate = false;
+  } catch (e) {
+    detail = String((e as Error)?.message ?? e).slice(0, 200);
   }
-  return c.json({ ok: true, schemaUpToDate, hint: schemaUpToDate ? undefined : 'Run "npm run db:remote" to apply the latest migrations.' });
-});
+  return c.json({
+    ok: true, build: BUILD, ts: new Date().toISOString(), schemaUpToDate,
+    secretsConfigured: { jwt: !!c.env.JWT_SECRET && c.env.JWT_SECRET.length >= 16 },
+    hint: schemaUpToDate ? undefined : 'Run "npm run db:remote" to apply the latest migrations.',
+    detail,
+  });
+};
+app.get('/health', health);
+app.get('/api/health', health);
 
 app.route('/api/auth', authRoutes);
 app.route('/api/properties', propertyRoutes);
