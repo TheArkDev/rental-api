@@ -1,2 +1,20 @@
-# copy to .dev.vars for local dev. In production: npx wrangler secret put JWT_SECRET
+# copy to .dev.vars for local dev. In production use: npx wrangler secret put <NAME>
 JWT_SECRET=change-me-to-a-long-random-string-at-least-32-chars
+
+# --- M-Pesa (Daraja). 'mock' needs nothing and auto-confirms payments after ~4s (dev only). ---
+MPESA_ENV=mock
+# MPESA_ENV=sandbox
+# MPESA_CONSUMER_KEY=
+# MPESA_CONSUMER_SECRET=
+# MPESA_SHORTCODE=174379
+# MPESA_PASSKEY=
+# MPESA_CALLBACK_SECRET=a-long-random-string-used-in-the-callback-url
+
+# --- SMS (Africa's Talking). Leave blank to just log messages to the console. ---
+# AT_USERNAME=sandbox
+# AT_API_KEY=
+# AT_SENDER_ID=
+
+# --- E-mail (Resend), optional ---
+# RESEND_API_KEY=
+# MAIL_FROM="RentApp <noreply@yourdomain.com>"

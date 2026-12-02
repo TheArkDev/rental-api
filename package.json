@@ -6,6 +6,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
+    "test": "sh test/run.sh",
     "db:local": "wrangler d1 migrations apply rental-db --local",
     "db:remote": "wrangler d1 migrations apply rental-db --remote"
   },
@@ -16,6 +17,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250101.0",
+    "tsx": "^4.19.0",
     "typescript": "^5.6.0",
     "wrangler": "^4.0.0"
   }
