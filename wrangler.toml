@@ -4,7 +4,7 @@ compatibility_date = "2026-11-01"
 
 [vars]
 ENVIRONMENT = "development"   # set to "production" in prod
-PUBLIC_URL = "http://localhost:8787"   # prod: https://rental-api.<account>.workers.dev (or your custom domain)
+PUBLIC_URL = "https://rental-api.barakadaniel-bcd.workers.dev"   # prod: https://rental-api.<account>.workers.dev (or your custom domain)
 APP_NAME = "RentApp"
 INVOICE_LEAD_DAYS = "5"
 
