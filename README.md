@@ -34,7 +34,7 @@ npm run deploy
 
 ## Troubleshooting
 * **App shows "Something went wrong" right after signing in** (register and login succeed, then the first screen fails): the database is missing migrations. Open `https://<your-worker>/api/health`: if `schemaUpToDate` is `false`, run `npm run db:remote` (deployed Worker) or `npm run db:local` (`npm run dev`). The API now answers `schema_outdated` with that instruction instead of a bare 500.
-* Any other 500: run `npx wrangler tail` while repeating the action; the real error is logged there.
+* Any other 500: when `ENVIRONMENT` is not `production` (or `DEBUG_ERRORS=1`) the error text is included in the response, e.g. `Something went wrong (Error: ...)`, and the app shows it with the failing request. In production it stays generic; use run `npx wrangler tail` while repeating the action; the real error is logged there.
 
 ## How billing works
 * Money is stored as integer **cents**; the API speaks whole **KES** numbers.

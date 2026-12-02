@@ -34,7 +34,7 @@ app.use('/api/*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-T
 // (kept for compatibility; same answer as /api/health)
 
 // Public liveness + schema check. `build` changes whenever the API code changes, so you can tell what is deployed.
-const BUILD = '2026-12-02.3';
+const BUILD = '2026-12-02.4';
 const health = async (c: Context<AppEnv>) => {
   let schemaUpToDate = false;
   let detail: string | undefined;
@@ -89,7 +89,10 @@ app.onError((err, c) => {
   if (/no such (table|column)/i.test(String((err as Error)?.message ?? err))) {
     return c.json({ error: { code: 'schema_outdated', message: 'The server database is out of date. Run "npm run db:remote" (apply all migrations), then try again.' } }, 500);
   }
-  return c.json({ error: { code: 'internal_error', message: 'Something went wrong' } }, 500);
+  // Outside production (or with DEBUG_ERRORS=1) include the real reason so the app can show it.
+  const debug = c.env.ENVIRONMENT !== 'production' || c.env.DEBUG_ERRORS === '1';
+  const reason = `${(err as Error)?.name ?? 'Error'}: ${String((err as Error)?.message ?? err).slice(0, 300)}`;
+  return c.json({ error: { code: 'internal_error', message: debug ? `Something went wrong (${reason})` : 'Something went wrong' } }, 500);
 });
 
 export default {

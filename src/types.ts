@@ -6,6 +6,7 @@ export type Env = {
 
   PUBLIC_URL?: string;            // e.g. https://rental-api.<you>.workers.dev (used for M-Pesa callback + receipt links)
   APP_NAME?: string;
+  DEBUG_ERRORS?: string;          // '1' = include the underlying error text in 500 responses (never leave on in production)
   INVOICE_LEAD_DAYS?: string;     // generate invoices N days before the due date (default 5)
 
   // M-Pesa Daraja (STK push). MPESA_ENV: 'mock' (local dev, no network) | 'sandbox' | 'production'
