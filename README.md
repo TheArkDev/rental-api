@@ -32,6 +32,10 @@ npm run deploy
 * Rate-limit `/api/auth/*` with a Cloudflare WAF rate-limiting rule (login is not throttled in the Worker).
 * The daily job needs a Workers **Paid** plan once you have more than a few dozen leases (free plans cap the number of D1 queries per invocation).
 
+## Troubleshooting
+* **App shows "Something went wrong" right after signing in** (register and login succeed, then the first screen fails): the database is missing migrations. Open `https://<your-worker>/api/health`: if `schemaUpToDate` is `false`, run `npm run db:remote` (deployed Worker) or `npm run db:local` (`npm run dev`). The API now answers `schema_outdated` with that instruction instead of a bare 500.
+* Any other 500: run `npx wrangler tail` while repeating the action; the real error is logged there.
+
 ## How billing works
 * Money is stored as integer **cents**; the API speaks whole **KES** numbers.
 * Rent is due **in advance** on the lease's `payment_day` (1-28). Invoices are created `INVOICE_LEAD_DAYS` (default 5) before the due date by the daily cron (08:00 Nairobi) and immediately when a lease is activated.

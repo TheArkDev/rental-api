@@ -32,6 +32,21 @@ app.use('/api/*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-T
 
 app.get('/health', (c) => c.json({ ok: true, ts: new Date().toISOString() }));
 
+// Public liveness + schema check: GET /api/health -> { ok, schemaUpToDate }
+app.get('/api/health', async (c) => {
+  let schemaUpToDate = false;
+  try {
+    const row = await c.env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM pragma_table_info('payments') WHERE name = 'kind') AS kind,
+              (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'announcements') AS ann`,
+    ).first<{ kind: number; ann: number }>();
+    schemaUpToDate = !!row && row.kind > 0 && row.ann > 0;
+  } catch {
+    schemaUpToDate = false;
+  }
+  return c.json({ ok: true, schemaUpToDate, hint: schemaUpToDate ? undefined : 'Run "npm run db:remote" to apply the latest migrations.' });
+});
+
 app.route('/api/auth', authRoutes);
 app.route('/api/properties', propertyRoutes);
 app.route('/api/units', unitRoutes);
@@ -60,6 +75,10 @@ app.onError((err, c) => {
     return c.json({ error: { code: err.code, message: err.message } }, err.status);
   }
   console.error(err);
+  // The most common deployment mistake: new code on an old database. Say so instead of a blank "Something went wrong".
+  if (/no such (table|column)/i.test(String((err as Error)?.message ?? err))) {
+    return c.json({ error: { code: 'schema_outdated', message: 'The server database is out of date. Run "npm run db:remote" (apply all migrations), then try again.' } }, 500);
+  }
   return c.json({ error: { code: 'internal_error', message: 'Something went wrong' } }, 500);
 });
 

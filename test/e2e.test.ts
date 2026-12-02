@@ -40,6 +40,8 @@ r = await api('GET', '/api/auth/me', { token: L });
 ok(r.body.data.organization?.name === 'Acme Properties', 'me includes organization', r.body);
 r = await api('GET', '/api/properties');
 ok(r.status === 401, 'unauthenticated blocked');
+r = await api('GET', '/api/health');
+ok(r.body.ok === true && r.body.schemaUpToDate === true, 'health reports an up-to-date schema', r.body);
 
 // ---------- property / units ----------
 r = await api('POST', '/api/properties', { token: L, json: { name: 'Sunrise Apartments', address: 'Ngong Rd', city: 'Nairobi', units: [
