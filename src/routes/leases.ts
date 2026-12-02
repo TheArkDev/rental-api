@@ -8,7 +8,9 @@ import { addDays, isoDate, today } from '../lib/dates';
 import { buildSet, isUnique, nowIso } from '../lib/sql';
 import { staffGuard, orgOf } from '../lib/ctx';
 import { getUnitInOrg } from '../lib/units';
-import { kes, toKes } from '../lib/money';
+import { kes, kesPositive, toKes } from '../lib/money';
+import { generateInvoices } from '../lib/invoicing';
+import { recordDeposit } from '../lib/payments';
 
 export const leaseDto = (l: any) => ({
   id: l.id,
@@ -159,7 +161,7 @@ r.post(
       throw e;
     }
     await audit(c, { orgId: orgOf(c), userId: c.get('user').id, action: 'lease.activate', entityType: 'lease', entityId: id });
-    // Step 4 hooks in here: generate the first invoice
+    await generateInvoices(c.env, today(), { leaseId: id }); // first (possibly prorated) invoice
     return c.json({ data: leaseDto(await getLease(c, id)) });
   },
 );
@@ -222,6 +224,26 @@ r.post(
     }
     await audit(c, { orgId: orgOf(c), userId: c.get('user').id, action: 'lease.renew', entityType: 'lease', entityId: newId, before: { previousLeaseId: id } });
     return c.json({ data: leaseDto(await getLease(c, newId)) }, 201);
+  },
+);
+
+// POST /api/leases/:id/deposit — record (part of) the security deposit
+r.post(
+  '/:id/deposit',
+  validate('json', z.object({
+    amount: kesPositive,
+    method: z.enum(['mpesa', 'bank_transfer', 'card', 'cash', 'other']),
+    transactionRef: z.string().trim().min(3).max(100).optional(),
+    notes: z.string().max(500).optional(),
+  })),
+  async (c) => {
+    const b = c.req.valid('json');
+    const res = await recordDeposit(c.env, {
+      orgId: orgOf(c), leaseId: c.req.param('id'), amount: b.amount, method: b.method, ref: b.transactionRef?.toUpperCase() ?? null,
+      recordedBy: c.get('user').id, notes: b.notes,
+    });
+    await audit(c, { orgId: orgOf(c), userId: c.get('user').id, action: 'lease.deposit', entityType: 'lease', entityId: c.req.param('id'), after: { amount: toKes(b.amount) } });
+    return c.json({ data: { ...res, lease: leaseDto(await getLease(c, c.req.param('id'))) } }, 201);
   },
 );
 

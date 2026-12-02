@@ -8,11 +8,27 @@ import propertyRoutes from './routes/properties';
 import unitRoutes from './routes/units';
 import tenantRoutes from './routes/tenants';
 import leaseRoutes from './routes/leases';
+import invoiceRoutes from './routes/invoices';
+import paymentRoutes from './routes/payments';
+import publicRoutes from './routes/public';
+import maintenanceRoutes from './routes/maintenance';
+import fileRoutes from './routes/files';
+import documentRoutes from './routes/documents';
+import messageRoutes from './routes/messages';
+import announcementRoutes from './routes/announcements';
+import notificationRoutes from './routes/notifications';
+import dashboardRoutes from './routes/dashboard';
+import reportRoutes from './routes/reports';
+import expenseRoutes from './routes/expenses';
+import organizationRoutes from './routes/organizations';
+import staffRoutes from './routes/staff';
+import tenantPortalRoutes from './routes/tenantPortal';
+import { runDaily } from './lib/invoicing';
 
 const app = new Hono<AppEnv>();
 
 app.use('*', secureHeaders());
-app.use('/api/*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-Type'] })); // tighten for Flutter web
+app.use('/api/*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-Type'], allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] })); // tighten for Flutter web
 
 app.get('/health', (c) => c.json({ ok: true, ts: new Date().toISOString() }));
 
@@ -21,6 +37,21 @@ app.route('/api/properties', propertyRoutes);
 app.route('/api/units', unitRoutes);
 app.route('/api/tenants', tenantRoutes);
 app.route('/api/leases', leaseRoutes);
+app.route('/api/invoices', invoiceRoutes);
+app.route('/api/payments', paymentRoutes);
+app.route('/api/maintenance', maintenanceRoutes);
+app.route('/api/files', fileRoutes);
+app.route('/api/documents', documentRoutes);
+app.route('/api/messages', messageRoutes);
+app.route('/api/announcements', announcementRoutes);
+app.route('/api/notifications', notificationRoutes);
+app.route('/api/dashboard', dashboardRoutes);
+app.route('/api/reports', reportRoutes);
+app.route('/api/expenses', expenseRoutes);
+app.route('/api/organizations', organizationRoutes);
+app.route('/api/staff', staffRoutes);
+app.route('/api/tenant', tenantPortalRoutes);
+app.route('/api', publicRoutes); // unauthenticated: M-Pesa callback, receipt links
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Route not found' } }, 404));
 
@@ -34,5 +65,8 @@ app.onError((err, c) => {
 
 export default {
   fetch: app.fetch,
-  // Step 4: scheduled() handler for invoice generation, late fees, reminders
+  // Daily at 05:00 UTC (08:00 Nairobi): invoices, overdue flags, late fees, reminders, lease-expiry alerts
+  async scheduled(_controller, env, ctx) {
+    ctx.waitUntil(runDaily(env).then((r) => console.log('daily job', JSON.stringify(r))));
+  },
 } satisfies ExportedHandler<AppEnv['Bindings']>;

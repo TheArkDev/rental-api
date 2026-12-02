@@ -3,6 +3,28 @@ export type Env = {
   FILES: R2Bucket;
   JWT_SECRET: string;
   ENVIRONMENT?: string;
+
+  PUBLIC_URL?: string;            // e.g. https://rental-api.<you>.workers.dev (used for M-Pesa callback + receipt links)
+  APP_NAME?: string;
+  INVOICE_LEAD_DAYS?: string;     // generate invoices N days before the due date (default 5)
+
+  // M-Pesa Daraja (STK push). MPESA_ENV: 'mock' (local dev, no network) | 'sandbox' | 'production'
+  MPESA_ENV?: string;
+  MPESA_CONSUMER_KEY?: string;
+  MPESA_CONSUMER_SECRET?: string;
+  MPESA_SHORTCODE?: string;
+  MPESA_PASSKEY?: string;
+  MPESA_TRANSACTION_TYPE?: string; // CustomerPayBillOnline (default) | CustomerBuyGoodsOnline
+  MPESA_CALLBACK_SECRET?: string;  // long random string embedded in the callback URL path
+
+  // Africa's Talking SMS
+  AT_USERNAME?: string;
+  AT_API_KEY?: string;
+  AT_SENDER_ID?: string;
+
+  // Resend e-mail
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
 };
 
 export type Role = 'super_admin' | 'landlord' | 'manager' | 'tenant';

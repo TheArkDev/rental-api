@@ -4,7 +4,8 @@ import type { AppEnv } from '../types';
 import { validate } from '../lib/validate';
 import { conflict, notFound } from '../lib/errors';
 import { audit } from '../lib/audit';
-import { randomToken, sha256Hex } from '../lib/crypto';
+import { prepareResetInsert } from '../lib/invite';
+import { sendInvite } from '../lib/notify';
 import { normalizeKePhone } from '../lib/phone';
 import { buildSet, isUnique, nowIso, pageQuery } from '../lib/sql';
 import { staffGuard, orgOf } from '../lib/ctx';
@@ -93,8 +94,7 @@ r.post('/', validate('json', z.object(fields)), async (c) => {
 
   const userId = crypto.randomUUID();
   const tenantId = crypto.randomUUID();
-  const inviteId = crypto.randomUUID();
-  const secret = randomToken();
+  const invite = await prepareResetInsert(c.env, userId, INVITE_TTL_MS);
 
   await db.batch([
     db.prepare(`INSERT INTO users (id, organization_id, role, full_name, email, phone) VALUES (?,?,?,?,?,?)`)
@@ -104,15 +104,29 @@ r.post('/', validate('json', z.object(fields)), async (c) => {
        VALUES (?,?,?,?,?,?,?,?,?)`,
     ).bind(tenantId, userId, orgOf(c), b.nationalId ?? null, b.kraPin ?? null, b.emergencyName ?? null,
       b.emergencyPhone ?? null, b.occupation ?? null, b.notes ?? null),
-    db.prepare('INSERT INTO password_resets (id, user_id, token_hash, expires_at) VALUES (?,?,?,?)')
-      .bind(inviteId, userId, await sha256Hex(secret), new Date(Date.now() + INVITE_TTL_MS).toISOString()),
+    invite.stmt,
   ]);
   await audit(c, { orgId: orgOf(c), userId: c.get('user').id, action: 'tenant.create', entityType: 'tenant', entityId: tenantId });
 
   const row = await db.prepare(SELECT_ONE).bind(tenantId, orgOf(c)).first();
-  // TODO(Step 9): SMS the invite link containing `${inviteId}.${secret}`
-  const devInvite = c.env.ENVIRONMENT !== 'production' ? `${inviteId}.${secret}` : undefined;
-  return c.json({ data: { ...dto(row), devInviteToken: devInvite } }, 201);
+  const org = await db.prepare('SELECT name FROM organizations WHERE id = ?').bind(orgOf(c)).first<{ name: string }>();
+  await sendInvite(c.env, { phone: b.phone, name: b.fullName, orgName: org?.name ?? 'your landlord', code: invite.displayCode });
+  const dev = c.env.ENVIRONMENT !== 'production';
+  return c.json({ data: { ...dto(row), devInviteToken: dev ? invite.token : undefined, devInviteCode: dev ? invite.displayCode : undefined } }, 201);
+});
+
+// POST /api/tenants/:id/resend-invite — new code for a tenant who has not set a password yet
+r.post('/:id/resend-invite', async (c) => {
+  const t = await c.env.DB.prepare(
+    `SELECT t.id, u.id AS user_id, u.full_name, u.phone, u.password_hash FROM tenants t JOIN users u ON u.id = t.user_id WHERE t.id = ? AND t.organization_id = ?`,
+  ).bind(c.req.param('id'), orgOf(c)).first<any>();
+  if (!t) throw notFound('Tenant not found');
+  if (t.password_hash) throw conflict('This tenant has already activated their account', 'already_active');
+  const invite = await prepareResetInsert(c.env, t.user_id, INVITE_TTL_MS);
+  await invite.stmt.run();
+  const org = await c.env.DB.prepare('SELECT name FROM organizations WHERE id = ?').bind(orgOf(c)).first<{ name: string }>();
+  await sendInvite(c.env, { phone: t.phone, name: t.full_name, orgName: org?.name ?? 'your landlord', code: invite.displayCode });
+  return c.json({ data: { ok: true, devInviteCode: c.env.ENVIRONMENT !== 'production' ? invite.displayCode : undefined } });
 });
 
 // GET /api/tenants/:id
