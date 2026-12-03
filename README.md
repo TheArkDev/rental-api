@@ -33,6 +33,7 @@ npm run deploy
 * The daily job needs a Workers **Paid** plan once you have more than a few dozen leases (free plans cap the number of D1 queries per invocation).
 
 ## Troubleshooting
+* **Login/register fails with `HMAC key length (0)` or `server_misconfigured`**: the deployed Worker has no `JWT_SECRET`. Run `npx wrangler secret put JWT_SECRET` and paste a long random string (e.g. from `openssl rand -base64 48`). `.dev.vars` only applies to `npm run dev`. `/health` shows `secretsConfigured.jwt`.
 * **App shows "Something went wrong" right after signing in** (register and login succeed, then the first screen fails): the database is missing migrations. Open `https://<your-worker>/api/health`: if `schemaUpToDate` is `false`, run `npm run db:remote` (deployed Worker) or `npm run db:local` (`npm run dev`). The API now answers `schema_outdated` with that instruction instead of a bare 500.
 * Any other 500: when `ENVIRONMENT` is not `production` (or `DEBUG_ERRORS=1`) the error text is included in the response, e.g. `Something went wrong (Error: ...)`, and the app shows it with the failing request. In production it stays generic; use run `npx wrangler tail` while repeating the action; the real error is logged there.
 

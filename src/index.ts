@@ -34,7 +34,7 @@ app.use('/api/*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-T
 // (kept for compatibility; same answer as /api/health)
 
 // Public liveness + schema check. `build` changes whenever the API code changes, so you can tell what is deployed.
-const BUILD = '2026-12-02.4';
+const BUILD = '2026-12-03.1';
 const health = async (c: Context<AppEnv>) => {
   let schemaUpToDate = false;
   let detail: string | undefined;
@@ -88,6 +88,9 @@ app.onError((err, c) => {
   // The most common deployment mistake: new code on an old database. Say so instead of a blank "Something went wrong".
   if (/no such (table|column)/i.test(String((err as Error)?.message ?? err))) {
     return c.json({ error: { code: 'schema_outdated', message: 'The server database is out of date. Run "npm run db:remote" (apply all migrations), then try again.' } }, 500);
+  }
+  if (/HMAC key length|JWT_SECRET/i.test(String((err as Error)?.message ?? err)) || !c.env.JWT_SECRET) {
+    return c.json({ error: { code: 'server_misconfigured', message: 'The server has no JWT_SECRET. Run: npx wrangler secret put JWT_SECRET (any long random string), then try again.' } }, 500);
   }
   // Outside production (or with DEBUG_ERRORS=1) include the real reason so the app can show it.
   const debug = c.env.ENVIRONMENT !== 'production' || c.env.DEBUG_ERRORS === '1';
