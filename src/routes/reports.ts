@@ -4,11 +4,11 @@ import type { AppEnv } from '../types';
 import { validate } from '../lib/validate';
 import { notFound } from '../lib/errors';
 import { addMonthsYm, isoDate, today } from '../lib/dates';
-import { staffGuard, orgOf } from '../lib/ctx';
+import { fullStaffGuard, orgOf } from '../lib/ctx';
 import { toKes } from '../lib/money';
 
 const r = new Hono<AppEnv>();
-r.use('*', staffGuard);
+r.use('*', fullStaffGuard);
 
 const range = z.object({ from: isoDate.optional(), to: isoDate.optional(), propertyId: z.string().optional() });
 const resolveRange = (q: { from?: string; to?: string }) => {
@@ -73,7 +73,7 @@ r.get('/tenant-statement/:tenantId', validate('query', z.object({ from: isoDate.
     ).bind(tenant.id, orgOf(c), from, to),
     c.env.DB.prepare(
       `SELECT pay.receipt_number, substr(pay.paid_at,1,10) AS date, pay.amount, pay.payment_method, pay.transaction_ref FROM payments pay JOIN leases l ON l.id = pay.lease_id
-       WHERE l.tenant_id = ? AND pay.organization_id = ? AND pay.kind = 'rent' AND substr(pay.paid_at,1,10) BETWEEN ? AND ?`,
+       WHERE l.tenant_id = ? AND pay.organization_id = ? AND pay.kind NOT IN ('deposit','refunded') AND substr(pay.paid_at,1,10) BETWEEN ? AND ?`,
     ).bind(tenant.id, orgOf(c), from, to),
   ]);
   type Line = { date: string; type: 'invoice' | 'payment'; reference: string; description: string; debit: number; credit: number };

@@ -5,6 +5,7 @@ import { newReceiptNumber } from './billing';
 import { notifyUser } from './notify';
 import { money } from './invoicing';
 import { today } from './dates';
+import { applyCredits, kindEffect, paymentKindFor } from './credits';
 
 export type ApplyPaymentInput = {
   orgId: string;
@@ -30,7 +31,7 @@ const PAY_COLS = `id, organization_id, invoice_id, lease_id, amount, payment_met
  */
 export async function applyPayment(env: Env, p: ApplyPaymentInput): Promise<ApplyPaymentResult> {
   const inv = await env.DB.prepare(
-    `SELECT i.id, i.lease_id, i.status, i.total_amount, i.amount_paid, i.due_date, i.invoice_number, t.user_id AS tenant_user
+    `SELECT i.id, i.kind, i.lease_id, i.status, i.total_amount, i.amount_paid, i.due_date, i.invoice_number, t.user_id AS tenant_user
      FROM invoices i JOIN leases l ON l.id = i.lease_id JOIN tenants t ON t.id = l.tenant_id
      WHERE i.id = ? AND i.organization_id = ?`,
   ).bind(p.invoiceId, p.orgId).first<any>();
@@ -58,9 +59,9 @@ export async function applyPayment(env: Env, p: ApplyPaymentInput): Promise<Appl
     ids.push(id); receipts.push(receiptNo);
     const guard = `EXISTS (SELECT 1 FROM invoices WHERE id = ? AND organization_id = ? AND status IN ('pending','partial','overdue') AND amount_paid + ? <= total_amount)`;
     stmts.push(
-      env.DB.prepare(`INSERT INTO payments (${PAY_COLS}) SELECT ?,?,?,?,?,?,?,?,?,?,?,'rent' WHERE ${guard}`)
+      env.DB.prepare(`INSERT INTO payments (${PAY_COLS}) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE ${guard}`)
         .bind(id, p.orgId, p.invoiceId, inv.lease_id, allocated, p.method, p.ref ?? null, receiptNo, paidAt, p.recordedBy ?? null, p.notes ?? null,
-          p.invoiceId, p.orgId, allocated),
+          paymentKindFor(inv.kind), p.invoiceId, p.orgId, allocated),
       env.DB.prepare(
         `UPDATE invoices SET amount_paid = amount_paid + ?,
            status = CASE WHEN amount_paid + ? >= total_amount THEN 'paid' WHEN due_date < ? THEN 'overdue'
@@ -69,6 +70,8 @@ export async function applyPayment(env: Env, p: ApplyPaymentInput): Promise<Appl
          WHERE id = ? AND organization_id = ? AND status IN ('pending','partial','overdue') AND amount_paid + ? <= total_amount`,
       ).bind(allocated, allocated, today(), allocated, nowIso, p.invoiceId, p.orgId, allocated),
     );
+    const extra = kindEffect(env, inv.kind, inv.lease_id, ids[0]!, allocated);
+    if (extra) stmts.push(extra);
   }
   if (unallocated > 0) {
     const id = crypto.randomUUID();
@@ -90,6 +93,9 @@ export async function applyPayment(env: Env, p: ApplyPaymentInput): Promise<Appl
     if (isUniqueOn(e, 'transaction_ref')) throw conflict('This transaction reference was already recorded', 'duplicate_reference');
     throw e;
   }
+
+  // an overpayment that was parked as credit goes straight onto whatever else the tenant owes
+  if (unallocated > 0) await applyCredits(env, inv.lease_id).catch((e) => console.error('applyCredits failed', e));
 
   if (inv.tenant_user && p.method !== 'mpesa') {
     await notifyUser(env, {

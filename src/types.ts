@@ -28,7 +28,7 @@ export type Env = {
   MAIL_FROM?: string;
 };
 
-export type Role = 'super_admin' | 'landlord' | 'manager' | 'tenant';
+export type Role = 'super_admin' | 'landlord' | 'manager' | 'caretaker' | 'tenant';
 
 export type AuthUser = {
   id: string;
@@ -50,4 +50,6 @@ export type UserRow = {
   password_hash: string | null;
   avatar_url: string | null;
   is_active: number;
+  /** 'view_only' = caretaker (stored as role 'manager'; see src/lib/roles.ts) */
+  access?: 'full' | 'view_only';
 };

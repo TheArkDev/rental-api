@@ -3,7 +3,10 @@ import { addDays, diffDays, today as todayOf } from './dates';
 import { isUniqueOn } from './sql';
 import { billingPeriods, computeLateFee, lateFeeApplies, newInvoiceNumber, periodAmount, type LateFeeRule } from './billing';
 import { notifyStaff, notifyUser } from './notify';
-import { toKes } from './money';
+import { ceilKes, toKes } from './money';
+import { applyCredits, sweepCredits } from './credits';
+import { generateGarbageInvoices } from './garbage';
+import { requestWaterReadings } from './utilities';
 
 export const INVOICE_SELECT = `
   SELECT i.*, t.id AS tenant_id, tu.full_name AS tenant_name, un.unit_number, p.name AS property_name, p.id AS property_id
@@ -16,6 +19,8 @@ export const INVOICE_SELECT = `
 
 const kesFmt = (cents: number) => `KES ${toKes(cents).toLocaleString('en-KE', { maximumFractionDigits: 2 })}`;
 export const money = kesFmt;
+
+const KIND_LABEL: Record<string, string> = { rent: 'Rent', water: 'Water bill', garbage: 'Garbage fee', utility_deposit: 'Deposit', charge: 'Charge' };
 
 const leadDays = (env: Env) => Math.max(0, Math.min(30, Number(env.INVOICE_LEAD_DAYS ?? 5) || 5));
 
@@ -30,6 +35,19 @@ const LEASE_SQL = `
   FROM leases l JOIN tenants t ON t.id = l.tenant_id
   WHERE (l.status = 'active' OR (l.status = 'renewed' AND l.end_date >= ?))`;
 
+/** Line items of a rent invoice: the rent, the monthly charges the landlord disclosed, and (on the first invoice) the one-off ones. */
+export function invoiceItems(
+  rentCents: number, charges: { name: string; amount: number; frequency: string }[],
+  p: { factor: number; days: number }, includeOneTime: boolean,
+): { label: string; amount: number }[] {
+  const items = [{ label: p.factor < 1 ? `Rent (${p.days} days)` : 'Rent', amount: periodAmount(rentCents, p.factor) }];
+  for (const ch of charges) {
+    if (ch.frequency === 'monthly') items.push({ label: ch.name, amount: periodAmount(ch.amount, p.factor) });
+    else if (includeOneTime) items.push({ label: ch.name, amount: ceilKes(ch.amount) });
+  }
+  return items;
+}
+
 /** Creates every rent invoice that is due within the lead window and does not exist yet. Idempotent. */
 export async function generateForLease(env: Env, l: LeaseRow, todayStr: string): Promise<number> {
   const periods = billingPeriods(
@@ -37,9 +55,12 @@ export async function generateForLease(env: Env, l: LeaseRow, todayStr: string):
     { after: l.last_period, through: addDays(todayStr, leadDays(env)), max: 12 },
   );
   let created = 0;
+  // other charges the landlord disclosed in the lease: monthly ones go on every rent invoice, one-off ones on the first
+  const { results: charges } = await env.DB.prepare('SELECT name, amount, frequency FROM lease_charges WHERE lease_id = ?').bind(l.id).all<{ name: string; amount: number; frequency: string }>();
   for (const p of periods) {
-    const amount = periodAmount(l.rent_amount, p.factor);
-    if (amount <= 0) continue;
+    const items = invoiceItems(l.rent_amount, charges, p, l.last_period === null && p.periodStart === l.start_date);
+    if (items[0]!.amount <= 0) continue;
+    const amount = items.reduce((a, i) => a + i.amount, 0);
     const note = p.factor < 1 ? `Prorated rent for ${p.days} day${p.days === 1 ? '' : 's'}` : null;
     let number = '';
     let inserted = false;
@@ -47,9 +68,9 @@ export async function generateForLease(env: Env, l: LeaseRow, todayStr: string):
       number = newInvoiceNumber(p.dueDate);
       try {
         await env.DB.prepare(
-          `INSERT INTO invoices (id, organization_id, lease_id, invoice_number, amount, due_date, period_start, period_end, status, notes)
-           VALUES (?,?,?,?,?,?,?,?,'pending',?)`,
-        ).bind(crypto.randomUUID(), l.organization_id, l.id, number, amount, p.dueDate, p.periodStart, p.periodEnd, note).run();
+          `INSERT INTO invoices (id, organization_id, lease_id, invoice_number, amount, due_date, period_start, period_end, status, notes, kind, items)
+           VALUES (?,?,?,?,?,?,?,?,'pending',?, 'rent', ?)`,
+        ).bind(crypto.randomUUID(), l.organization_id, l.id, number, amount, p.dueDate, p.periodStart, p.periodEnd, note, JSON.stringify(items)).run();
         inserted = true;
       } catch (e) {
         if (isUniqueOn(e, 'period_start')) break; // another run already created this period
@@ -65,6 +86,7 @@ export async function generateForLease(env: Env, l: LeaseRow, todayStr: string):
       });
     }
   }
+  if (created > 0) await applyCredits(env, l.id).catch((e) => console.error('applyCredits failed', e)); // overpayments settle new bills right away
   return created;
 }
 
@@ -100,7 +122,7 @@ export async function applyOverdueAndLateFees(env: Env, todayStr: string): Promi
        WHERE r2.organization_id = i.organization_id AND r2.is_active = 1
          AND (r2.property_id = u.property_id OR r2.property_id IS NULL)
        ORDER BY (r2.property_id IS NULL) ASC LIMIT 1)
-     WHERE i.status IN ('pending','partial','overdue') AND i.late_fee = 0 AND i.amount_paid < i.total_amount
+     WHERE i.kind = 'rent' AND i.status IN ('pending','partial','overdue') AND i.late_fee = 0 AND i.amount_paid < i.total_amount
        AND i.due_date < ?`,
   ).bind(todayStr).all<LateFeeRule & { id: string; amount: number; due_date: string; invoice_number: string; tenant_user: string | null }>();
 
@@ -128,7 +150,7 @@ export async function applyOverdueAndLateFees(env: Env, todayStr: string): Promi
 /** Reminders: 3 days before, on the due date, then 1/3/7 days late and weekly after that. */
 export async function sendRentReminders(env: Env, todayStr: string): Promise<number> {
   const { results } = await env.DB.prepare(
-    `SELECT i.id, i.invoice_number, i.total_amount, i.amount_paid, i.due_date, t.user_id AS tenant_user
+    `SELECT i.id, i.kind, i.invoice_number, i.total_amount, i.amount_paid, i.due_date, t.user_id AS tenant_user
      FROM invoices i JOIN leases l ON l.id = i.lease_id JOIN tenants t ON t.id = l.tenant_id
      WHERE i.status IN ('pending','partial','overdue') AND i.amount_paid < i.total_amount
        AND i.due_date BETWEEN ? AND ?`,
@@ -145,7 +167,7 @@ export async function sendRentReminders(env: Env, todayStr: string): Promise<num
       d === 0 ? `${owing} is due today` :
       `${owing} is ${-d} day${d === -1 ? '' : 's'} overdue`;
     const ok = await notifyUser(env, {
-      userId: i.tenant_user, type: 'rent_reminder', title: d >= 0 ? 'Rent reminder' : 'Rent overdue', body,
+      userId: i.tenant_user, type: 'rent_reminder', title: `${KIND_LABEL[i.kind] ?? 'Payment'} ${d >= 0 ? 'reminder' : 'overdue'}`, body,
       data: { invoiceId: i.id }, sms: true, dedupe: `inv:${i.id}:d${d}`,
     });
     if (ok) sent++;
@@ -172,6 +194,25 @@ export async function sendLeaseExpiryAlerts(env: Env, todayStr: string): Promise
   return results.length;
 }
 
+/** Tells staff (incl. the caretaker) on the day a tenant who gave notice is due to vacate, so the move-out clearance is done. */
+export async function sendVacateAlerts(env: Env, todayStr: string): Promise<number> {
+  const { results } = await env.DB.prepare(
+    `SELECT l.id, l.organization_id, l.vacate_date, un.unit_number, p.name AS property_name, tu.full_name AS tenant_name
+     FROM leases l JOIN units un ON un.id = l.unit_id JOIN properties p ON p.id = un.property_id
+     JOIN tenants t ON t.id = l.tenant_id LEFT JOIN users tu ON tu.id = t.user_id
+     WHERE l.status = 'active' AND l.vacate_date IN (?, ?) AND NOT EXISTS (SELECT 1 FROM lease_clearances c WHERE c.lease_id = l.id)`,
+  ).bind(todayStr, addDays(todayStr, 3)).all<any>();
+  for (const l of results) {
+    const d = diffDays(l.vacate_date, todayStr);
+    await notifyStaff(env, l.organization_id, {
+      type: 'vacate', title: d === 0 ? 'Tenant vacating today' : 'Tenant vacating soon',
+      body: `${l.tenant_name ?? 'Tenant'} · ${l.property_name} ${l.unit_number} vacates ${l.vacate_date}. Complete the move-out clearance.`,
+      data: { leaseId: l.id }, dedupe: `vacate:${l.id}:d${d}`,
+    });
+  }
+  return results.length;
+}
+
 /** The daily cron job (also callable from tests with a fixed clock). */
 export async function runDaily(env: Env, now: Date = new Date()) {
   const t = todayOf(now);
@@ -179,5 +220,9 @@ export async function runDaily(env: Env, now: Date = new Date()) {
   const { overdue, fees } = await applyOverdueAndLateFees(env, t);
   const reminders = await sendRentReminders(env, t);
   const expiries = await sendLeaseExpiryAlerts(env, t);
-  return { date: t, invoices, overdue, lateFees: fees, reminders, expiries };
+  const garbage = await generateGarbageInvoices(env, t, leadDays(env));
+  const waterRequests = await requestWaterReadings(env, t);
+  const credits = await sweepCredits(env);
+  const vacating = await sendVacateAlerts(env, t);
+  return { date: t, invoices, overdue, lateFees: fees, reminders, expiries, garbage, waterRequests, creditsApplied: credits, vacating };
 }

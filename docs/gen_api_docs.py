@@ -4,7 +4,7 @@ import re
 idx = open('src/index.ts').read()
 imports = dict(re.findall(r"import (\w+) from '\./routes/(\w+)'", idx))
 mounts = re.findall(r"app\.route\('([^']+)',\s*(\w+)\)", idx)
-GUARDS = {'staffGuard': 'staff', 'ownerGuard': 'landlord', 'tenantGuard': 'tenant', 'memberGuard': 'any member', 'requireAuth': 'any signed-in user'}
+GUARDS = {'staffGuard': 'landlord/manager (caretaker: read-only)', 'fullStaffGuard': 'landlord/manager', 'caretakerGuard': 'landlord/manager/caretaker', 'anyMemberGuard': 'any member incl. caretaker', 'staffGuard_': '', 'ownerGuard': 'landlord', 'tenantGuard': 'tenant', 'memberGuard': 'any member', 'requireAuth': 'any signed-in user'}
 PUBLIC_AUTH = {'/register', '/login', '/refresh', '/logout', '/forgot-password', '/reset-password', '/reset-with-code'}
 rows = []
 for prefix, var in mounts:
@@ -12,9 +12,9 @@ for prefix, var in mounts:
     src = open(f'src/routes/{f}.ts').read()
     m = re.search(r"\b(\w+)\.use\('\*',\s*(\w+)\)", src)
     default = GUARDS.get(m.group(2), '') if m else ''
-    for mm in re.finditer(r"\b(?:r|auth)\.(get|post|put|patch|delete)\(\s*'([^']*)'(?:\s*,\s*(staffGuard|ownerGuard|requireAuth))?", src):
+    for mm in re.finditer(r"\b(?:r|auth)\.(get|post|put|patch|delete)\(\s*'([^']*)'(?:\s*,\s*(staffGuard|fullStaffGuard|caretakerGuard|ownerGuard|requireAuth))?", src):
         meth, path, g = mm.groups()
-        guard = default or GUARDS.get(g or '', 'public')
+        guard = GUARDS.get(g) if g else (default or 'public')
         if f == 'auth': guard = 'public' if path in PUBLIC_AUTH else 'any signed-in user'
         if f == 'organizations': guard = GUARDS.get(g or 'staffGuard')
         pre = src[:mm.start()].rstrip().split('\n')[-1].strip()

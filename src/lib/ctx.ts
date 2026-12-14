@@ -15,14 +15,30 @@ const guard = (roles: Role[], needOrg = true) =>
     await next();
   });
 
-/** landlord or manager, always scoped to an organization */
-export const staffGuard = guard(['landlord', 'manager']);
+/**
+ * landlord, manager or caretaker, always scoped to an organization. Caretakers are VIEW-ONLY: every method other than
+ * GET is refused for them here, so all existing staff routes are read-only for a caretaker without touching each one.
+ * (They change things only through the routes that use `caretakerGuard` below: clearances and change requests.)
+ */
+export const staffGuard = createMiddleware<AppEnv>(async (c, next) => {
+  await guard(['landlord', 'manager', 'caretaker'])(c, async () => {});
+  if (c.get('user').role === 'caretaker' && c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+    throw forbidden('Caretakers have view-only access. Send a change request to the landlord instead.');
+  }
+  await next();
+});
+/** landlord or manager only: money, reports and anything a caretaker must not see or change */
+export const fullStaffGuard = guard(['landlord', 'manager']);
+/** caretaker-capable writes (move-out clearance, change requests) */
+export const caretakerGuard = guard(['landlord', 'manager', 'caretaker']);
 /** landlord only (billing settings, managing staff) */
 export const ownerGuard = guard(['landlord']);
 /** tenant portal */
 export const tenantGuard = guard(['tenant']);
-/** any signed-in user that belongs to an organization */
+/** any signed-in user that belongs to an organization (not caretakers: this guards private tenant conversations) */
 export const memberGuard = guard(['landlord', 'manager', 'tenant']);
+/** like memberGuard but caretakers too (viewing and uploading files) */
+export const anyMemberGuard = guard(['landlord', 'manager', 'caretaker', 'tenant']);
 
 export const orgOf = (c: Context<AppEnv>): string => c.get('user').orgId as string;
 export const userOf = (c: Context<AppEnv>) => c.get('user');

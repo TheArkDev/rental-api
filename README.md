@@ -9,7 +9,7 @@ Full endpoint list: [`docs/API.md`](docs/API.md) (generated from the code by `py
 ```bash
 npm install
 cp .dev.vars.example .dev.vars     # set a long random JWT_SECRET
-npm run db:local                   # apply migrations 0001-0003 to local D1
+npm run db:local                   # apply all migrations (0001-0004) to local D1
 npm run dev                        # http://localhost:8787
 npm test                           # offline test suite (needs Node >= 22.13)
 npm run typecheck
@@ -64,3 +64,17 @@ npm run deploy
 - [x] Step 7: Notifications (in-app, SMS, e-mail), messages, announcements
 - [x] Step 8: Dashboards, reports, expenses, organization settings, staff
 - [x] Step 9: Tenant portal, daily cron
+
+## Phase 5: meters, deposits, charges, garbage, onboarding, caretaker
+Apply `migrations/0004_lease_utilities_caretaker.sql` (`npm run db:remote`). Everything is additive.
+
+* **Rounding.** Every amount a tenant has to pay is rounded **up** to a whole shilling (200.321 becomes 201): prorated rent, late fees, water bills, charges, manual invoices.
+* **Meters.** Units have `waterMeterNo` and `electricityMeterNo` (the prepaid token meter). Tenants see both (`/api/tenant/lease`, the agreement).
+* **Water bill.** Set rate, fixed charge, reading day and due days with `PUT /api/utilities/settings` (organization default, or `?propertyId=`). From the reading day each month the daily job asks every tenant with a water meter to record the reading (SMS + in-app, reminders after 3/7/10 days). `POST /api/tenant/water/readings` bills `units used x rate + fixed charge` as an ordinary invoice (`kind: "water"`), payable by M-Pesa, with a receipt. The first reading of a meter only sets the baseline. Staff can enter a reading for a tenant (`POST /api/utilities/water-readings`).
+* **Electricity & water deposit.** `utilityDepositPercent` (default 10) of the rent, one-off, refundable. Created with the lease (`utilityDepositAmount`), billed as an invoice (`kind: "utility_deposit"`) when the lease is activated unless `utilityDepositReceived` is true.
+* **Other charges.** `POST /api/charges` per property (or unit): monthly or one-time. They are copied onto each new lease (visible to the tenant before signing; editable while the lease is a draft with `PUT /api/leases/:id/charges`) and itemised on the rent invoices (`items`).
+* **Garbage collector.** `PUT /api/garbage/:propertyId`: provider, phone, collection days/time, monthly fee, payment method and details, and `billingMode`: `platform` (tenant pays the landlord's M-Pesa in the app) or `direct` (tenant pays the collector; the landlord records it with `POST /api/payments`). A monthly `garbage` invoice is created by the daily job; every payment has a receipt that says what it was for. The whole service is part of the lease agreement.
+* **Lease agreement + first-login onboarding.** `GET /api/tenant/lease-agreement` (works for a draft lease: costs, deposits, meters, garbage, late fees, notice rule, move-in total). `GET /api/tenant/dashboard` carries `onboarding.required`; the app shows the lease pop-up while it is true. `POST /api/tenant/onboarding` takes the agreement acceptance, the signed paper, ID copy, a list of broken/damaged items (or `noDefects`) with photos, and move-in meter readings. Staff review with `POST /api/leases/:id/onboarding/review`.
+* **Unapplied payments** (overpayments) are applied automatically, oldest bill first, splitting a payment when needed: right after the overpayment, whenever a new bill is created, and in the daily job. Anything left is still listed at `/api/payments/unallocated`.
+* **Ending a lease.** `POST /api/tenant/lease/notice {vacateDate}` needs at least one calendar month's notice; rent stops at the move-out date (unpaid invoices are prorated or cancelled). The caretaker then does the move-out check (`POST /api/clearances`: final meter readings, keys, damages), and the landlord/manager refunds (`POST /api/clearances/:id/refund`): security + utility deposits (+ any unapplied credit) less damages, the final water bill and unpaid bills; the lease is closed and the unit vacated.
+* **Caretaker.** A landlord invites one with `POST /api/staff {role: "caretaker"}`. A caretaker is **view-only**: every non-GET request on the staff routes is refused, financial reports, expenses, tenant messages and staff management are blocked, and tenants' ID copies are hidden. They can only create move-out clearances and **change requests** (`POST /api/change-requests`) that the landlord resolves. (Stored as role `manager` + `access = 'view_only'` because the `users.role` CHECK cannot be widened on D1 without rebuilding the table; the API reports the role as `caretaker`.)

@@ -11,6 +11,8 @@ export const unitInput = z.object({
   depositAmount: kes.default(0),
   amenities: z.array(z.string().max(50)).max(30).default([]),
   notes: z.string().max(2000).optional(),
+  waterMeterNo: z.string().trim().max(50).nullable().optional(),
+  electricityMeterNo: z.string().trim().max(50).nullable().optional(),   // prepaid (token) meter number
 });
 export type UnitInput = z.output<typeof unitInput>;
 
@@ -28,6 +30,8 @@ export const unitDto = (u: any) => ({
   status: u.status,
   amenities: JSON.parse(u.amenities ?? '[]'),
   notes: u.notes,
+  waterMeterNo: u.water_meter_no ?? null,
+  electricityMeterNo: u.electricity_meter_no ?? null,
   createdAt: u.created_at,
 });
 
@@ -35,12 +39,13 @@ export const unitDto = (u: any) => ({
 export const insertUnit = (db: D1Database, propertyId: string, u: UnitInput) =>
   db
     .prepare(
-      `INSERT INTO units (id, property_id, unit_number, floor, bedrooms, bathrooms, size_sqm, rent_amount, deposit_amount, amenities, notes)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO units (id, property_id, unit_number, floor, bedrooms, bathrooms, size_sqm, rent_amount, deposit_amount, amenities, notes, water_meter_no, electricity_meter_no)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     )
     .bind(
       crypto.randomUUID(), propertyId, u.unitNumber, u.floor ?? null, u.bedrooms, u.bathrooms,
       u.sizeSqm ?? null, u.rentAmount, u.depositAmount, JSON.stringify(u.amenities), u.notes ?? null,
+      u.waterMeterNo || null, u.electricityMeterNo || null,
     );
 
 /** Unit joined with its property name, only if the property belongs to `orgId`. */

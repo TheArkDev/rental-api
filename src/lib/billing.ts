@@ -1,5 +1,6 @@
 // Pure billing rules: no database, no network. Everything here is unit-tested.
 import { addDays, daysInMonth, diffDays } from './dates';
+import { ceilKes } from './money';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const ymd = (y: number, m: number, d: number) => `${y}-${pad(m)}-${pad(d)}`;
@@ -59,7 +60,8 @@ export function billingPeriods(
   return out;
 }
 
-export const periodAmount = (rentCents: number, factor: number): number => Math.round(rentCents * factor);
+/** Amount for a (possibly prorated) period, rounded UP to a whole shilling. */
+export const periodAmount = (rentCents: number, factor: number): number => ceilKes(rentCents * factor);
 
 export type LateFeeRule = {
   grace_days: number;
@@ -71,7 +73,7 @@ export type LateFeeRule = {
 export function computeLateFee(rule: LateFeeRule, rentCents: number): number {
   const raw = rule.fee_type === 'flat' ? rule.fee_value : Math.floor((rentCents * rule.fee_value) / 10_000);
   const capped = rule.max_fee != null ? Math.min(raw, rule.max_fee) : raw;
-  return Math.max(0, Math.round(capped));
+  return Math.max(0, ceilKes(capped));
 }
 
 /** A late fee is charged once `today` is past due date + grace days. */

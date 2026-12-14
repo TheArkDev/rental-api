@@ -11,6 +11,7 @@ import { audit } from '../lib/audit';
 import { requireAuth } from '../middleware/auth';
 import { prepareResetInsert, normalizeCode } from '../lib/invite';
 import { codeHash, sendResetCode } from '../lib/notify';
+import { effectiveRole } from '../lib/roles';
 
 const ACCESS_TTL = 15 * 60;                   // 15 minutes
 const REFRESH_TTL_MS = 30 * 24 * 3600 * 1000; // 30 days
@@ -28,7 +29,7 @@ const phoneSchema = z.string().transform((v, ctx) => {
 const publicUser = (u: UserRow) => ({
   id: u.id,
   organizationId: u.organization_id,
-  role: u.role,
+  role: effectiveRole(u),
   fullName: u.full_name,
   email: u.email,
   phone: u.phone,
@@ -44,7 +45,7 @@ async function issueTokens(env: Env, user: UserRow, device?: string) {
     .bind(sessionId, user.id, await sha256Hex(secret), device ?? null, new Date(Date.now() + REFRESH_TTL_MS).toISOString())
     .run();
   const accessToken = await signJwt(
-    { sub: user.id, org: user.organization_id, role: user.role },
+    { sub: user.id, org: user.organization_id, role: effectiveRole(user) },
     env.JWT_SECRET,
     ACCESS_TTL,
   );
@@ -160,7 +161,7 @@ auth.post(
       .bind(await sha256Hex(newSecret), new Date(Date.now() + REFRESH_TTL_MS).toISOString(), s.id)
       .run();
     const accessToken = await signJwt(
-      { sub: user.id, org: user.organization_id, role: user.role },
+      { sub: user.id, org: user.organization_id, role: effectiveRole(user) },
       c.env.JWT_SECRET,
       ACCESS_TTL,
     );

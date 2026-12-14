@@ -4,11 +4,11 @@ import type { AppEnv } from '../types';
 import { validate } from '../lib/validate';
 import { signJwt } from '../lib/crypto';
 import { badRequest, forbidden, notFound } from '../lib/errors';
-import { memberGuard, userOf } from '../lib/ctx';
+import { anyMemberGuard, userOf } from '../lib/ctx';
 import { ALLOWED_TYPES, canReadFile, fileUrl, MAX_FILE_BYTES, newFileKey, sniffMatches } from '../lib/storage';
 
 const r = new Hono<AppEnv>();
-r.use('*', memberGuard);
+r.use('*', anyMemberGuard);
 
 // POST /api/files (multipart/form-data, field "file") -> { key, url }. The key is then attached to a record
 // (maintenance photos, documents, messages) which makes the file visible to the right people.

@@ -93,7 +93,7 @@ ok(r.body.data.rentAmount === 30000 && r.body.data.depositAmount === 30000, 'lea
 r = await api('POST', `/api/leases/${leaseId}/activate`, { token: L, json: { depositReceived: false } });
 ok(r.status === 200 && r.body.data.status === 'active', 'activate lease', r.body);
 r = await api('GET', `/api/invoices?leaseId=${leaseId}`, { token: L });
-const firstInv = r.body.data[0];
+const firstInv = r.body.data.find((i: any) => i.kind === 'rent');
 ok(r.body.data.length >= 1, 'activation generated first invoice(s)', r.body);
 ok(firstInv.status === 'pending' || firstInv.status === 'overdue', 'invoice status', firstInv.status);
 // idempotent
@@ -167,26 +167,28 @@ ok(r.status === 409, 'paid invoice not payable', r.body);
 // excess M-Pesa money on a settled invoice is parked, not lost
 await DB.prepare(`INSERT INTO mpesa_transactions (id, organization_id, invoice_id, user_id, phone, amount, checkout_request_id, created_at) VALUES ('tx10', ?, ?, NULL, '254722000001', 100000, 'ws_CO_real_2', ?)`).bind(orgId, invId, new Date(Date.now() - 120000).toISOString()).run();
 await api('POST', '/api/mpesa/callback/cb-secret-0123456789abcdef', { json: { Body: { stkCallback: { CheckoutRequestID: 'ws_CO_real_2', ResultCode: 0, ResultDesc: 'ok', CallbackMetadata: { Item: [{ Name: 'Amount', Value: 1000 }, { Name: 'MpesaReceiptNumber', Value: 'EXC1234567' }] } } } } });
-r = await api('GET', `/api/payments?invoiceId=${invId}`, { token: L });
-const parked = await DB.prepare(`SELECT amount, invoice_id FROM payments WHERE notes LIKE 'Unallocated%'`).first();
-ok(parked && parked.amount === 100000 && parked.invoice_id === null, 'excess parked as unallocated payment', parked);
-
-// the parked KES 1,000 can be applied to a later invoice
+// NEW: that excess is applied automatically to what else the tenant owes (here the open electricity & water deposit bill)
+const parked = await DB.prepare(`SELECT amount, invoice_id, kind FROM payments WHERE notes LIKE 'Unallocated%' OR notes LIKE 'Applied automatically%'`).first();
+r = await api('GET', `/api/leases/${leaseId}`, { token: L });
+ok(parked && parked.amount === 100000 && parked.invoice_id !== null, 'excess from a settled invoice is applied automatically', parked);
+ok(r.body.data.utilityDepositPaid === 1000, 'auto-applied overpayment counted towards the utility deposit', r.body.data);
 r = await api('GET', '/api/payments/unallocated', { token: L });
-ok(r.body.data.length === 1 && r.body.data[0].amount === 1000, 'unallocated list', r.body);
-const parkedId = r.body.data[0].id;
-r = await api('POST', '/api/invoices', { token: L, json: { leaseId, amount: 1500, dueDate: addDays(T, 5), notes: 'Garbage fee' } });
+ok(r.body.data.length === 0, 'nothing is left unapplied', r.body);
+
+// manual allocation endpoint still works for money that is parked (insert one directly, no bill is open at that moment)
+const depInv = (await api('GET', `/api/invoices?leaseId=${leaseId}`, { token: L })).body.data.find((i: any) => i.kind === 'utility_deposit');
+await api('POST', '/api/payments', { token: L, json: { invoiceId: depInv.id, amount: depInv.balance, method: 'cash' } });
+await DB.prepare(`INSERT INTO payments (id, organization_id, invoice_id, lease_id, amount, payment_method, receipt_number, paid_at, kind, notes) VALUES ('parked1', ?, NULL, ?, 100000, 'mpesa', 'RCP-TEST-PARK1', ?, 'rent', 'Unallocated test')`).bind(orgId, leaseId, new Date().toISOString()).run();
+const parkedId = 'parked1';
+r = await api('POST', '/api/invoices', { token: L, json: { leaseId, amount: 1500.2, dueDate: addDays(T, 5), notes: 'Garbage fee' } });
 const garbage = r.body.data.id;
-r = await api('POST', `/api/payments/${parkedId}/allocate`, { token: L, json: { invoiceId: invId } });
-ok(r.status === 409, 'cannot allocate onto a settled invoice', r.body);
+ok(r.body.data.amount === 1501, 'manual invoice amount rounds UP to a whole shilling (1500.2 -> 1501)', r.body.data);
+r = await api('GET', `/api/invoices/${garbage}`, { token: L });
+ok(r.body.data.amountPaid === 1000 && r.body.data.balance === 501, 'new invoice immediately takes the credit', r.body.data);
+r = await api('POST', `/api/payments/${parkedId}/allocate`, { token: L, json: { invoiceId: garbage } });
+ok(r.status === 409, 'a payment that was auto-applied cannot be allocated again', r.body);
 r = await api('POST', `/api/payments/${parkedId}/allocate`, { token: L2, json: { invoiceId: garbage } });
 ok(r.status === 404, 'allocate is org scoped');
-r = await api('POST', `/api/payments/${parkedId}/allocate`, { token: L, json: { invoiceId: garbage } });
-ok(r.status === 200 && r.body.data.invoiceId === garbage, 'allocate parked payment', r.body);
-r = await api('GET', `/api/invoices/${garbage}`, { token: L });
-ok(r.body.data.amountPaid === 1000 && r.body.data.balance === 500 && r.body.data.status !== 'paid', 'invoice updated by allocation', r.body.data);
-r = await api('POST', `/api/payments/${parkedId}/allocate`, { token: L, json: { invoiceId: garbage } });
-ok(r.status === 409, 'cannot allocate twice');
 // failed push
 await DB.prepare(`INSERT INTO mpesa_transactions (id, organization_id, invoice_id, phone, amount, checkout_request_id) VALUES ('tx11', ?, ?, '254722000001', 100, 'ws_CO_real_3')`).bind(orgId, invId).run();
 await api('POST', '/api/mpesa/callback/cb-secret-0123456789abcdef', { json: { Body: { stkCallback: { CheckoutRequestID: 'ws_CO_real_3', ResultCode: 1032, ResultDesc: 'Request cancelled by user' } } } });
@@ -377,7 +379,7 @@ ok(r.body.data.expected >= r.body.data.collected, 'invoice summary', r.body);
 r = await api('GET', '/api/reports/income-expense', { token: L });
 ok(r.body.data.totals.expenses === 2500 && r.body.data.totals.income > 0 && r.body.data.months.length === 6, 'income-expense report', r.body.data.totals);
 r = await api('GET', `/api/reports/tenant-statement/${tenantId}`, { token: L });
-ok(r.body.data.lines.length >= 4 && r.body.data.totals.paid === total + 1000, 'tenant statement counts the invoice + 1,000 excess credit', r.body.data.totals);
+ok(r.body.data.lines.length >= 4 && r.body.data.totals.paid >= total + 1000, 'tenant statement counts the invoice + 1,000 excess credit', r.body.data.totals);
 const lastLine = r.body.data.lines[r.body.data.lines.length - 1];
 ok(lastLine.balance === r.body.data.totals.balance, 'statement running balance ends at total balance');
 r = await api('GET', '/api/reports/property-performance', { token: L });

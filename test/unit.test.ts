@@ -78,4 +78,25 @@ const tables = (await db.prepare("SELECT name FROM sqlite_master WHERE type='tab
 eq(['announcements', 'audit_logs', 'documents', 'invoices', 'late_fee_rules', 'maintenance_requests', 'messages', 'mpesa_transactions', 'notifications', 'payments', 'sessions'].every((t) => tables.includes(t)), true, 'migrations create all tables');
 
 console.log(`${n - fails}/${n} unit checks passed`);
-process.exit(fails ? 1 : 0);
+process.exitCode = fails ? 1 : 0;
+
+// ---- phase 5: rounding up, utility deposit, notice dates ----
+import { ceilKes } from './src/lib/money';
+import { utilityDeposit } from './src/lib/utilities';
+import { addMonths } from './src/lib/notice';
+import { computeLateFee as clf, periodAmount as pa } from './src/lib/billing';
+{
+  let ok5 = 0; const t5 = (c: boolean, m: string) => { if (!c) { console.log('FAIL', m); process.exitCode = 1; } else ok5++; };
+  t5(ceilKes(20032) === 20100, '200.32 rounds UP to 201');
+  t5(ceilKes(20000) === 20000, 'whole shilling unchanged');
+  t5(ceilKes(20001) === 20100, 'one cent over rounds up');
+  t5(ceilKes(0) === 0, 'zero stays zero');
+  t5(pa(1500000, 10 / 31) === 483900, 'prorated rent rounds up to a whole shilling');
+  t5(clf({ grace_days: 0, fee_type: 'percent', fee_value: 500, max_fee: null }, 12345) === 700, 'percent late fee rounds up');
+  t5(utilityDeposit(100000, 10) === 10000, 'rent 1,000 -> utility deposit 100');
+  t5(utilityDeposit(3333300, 10) === 333400, 'utility deposit rounds up');
+  t5(addMonths('2026-12-14', 1) === '2027-01-14', 'one month later');
+  t5(addMonths('2026-01-31', 1) === '2026-02-28', 'clamps to month end');
+  t5(addMonths('2026-12-31', 2) === '2027-02-28', 'crosses year');
+  console.log(`${ok5}/11 phase-5 unit checks passed`);
+}

@@ -7,7 +7,8 @@ import { audit } from '../lib/audit';
 import { isoDate, isoMonth, today } from '../lib/dates';
 import { nowIso } from '../lib/sql';
 import { staffGuard, orgOf } from '../lib/ctx';
-import { kes, kesPositive, toKes } from '../lib/money';
+import { ceilKes, kes, kesPositive, toKes } from '../lib/money';
+import { applyCredits } from '../lib/credits';
 import { effectiveStatus, newInvoiceNumber } from '../lib/billing';
 import { generateInvoices, INVOICE_SELECT, money } from '../lib/invoicing';
 import { notifyUser } from '../lib/notify';
@@ -31,6 +32,8 @@ export const invoiceDto = (i: any, todayStr = today()) => ({
   periodEnd: i.period_end,
   status: effectiveStatus(i, todayStr),
   notes: i.notes,
+  kind: i.kind ?? 'rent',
+  items: i.items ? (JSON.parse(i.items) as { label: string; amount: number }[]).map((x) => ({ label: x.label, amount: toKes(x.amount) })) : [],
   createdAt: i.created_at,
 });
 
@@ -132,8 +135,9 @@ r.post(
     if (!lease) throw notFound('Active lease not found');
     const id = crypto.randomUUID();
     await c.env.DB.prepare(
-      `INSERT INTO invoices (id, organization_id, lease_id, invoice_number, amount, due_date, status, notes) VALUES (?,?,?,?,?,?, 'pending', ?)`,
-    ).bind(id, orgOf(c), b.leaseId, newInvoiceNumber(b.dueDate), b.amount, b.dueDate, b.notes).run();
+      `INSERT INTO invoices (id, organization_id, lease_id, invoice_number, amount, due_date, status, notes, kind, items) VALUES (?,?,?,?,?,?, 'pending', ?, 'charge', ?)`,
+    ).bind(id, orgOf(c), b.leaseId, newInvoiceNumber(b.dueDate), ceilKes(b.amount), b.dueDate, b.notes, JSON.stringify([{ label: b.notes, amount: ceilKes(b.amount) }])).run();
+    await applyCredits(c.env, b.leaseId).catch((e) => console.error('applyCredits failed', e));
     await audit(c, { orgId: orgOf(c), userId: c.get('user').id, action: 'invoice.create', entityType: 'invoice', entityId: id });
     const row = await c.env.DB.prepare(`${INVOICE_SELECT} WHERE i.id = ?`).bind(id).first();
     return c.json({ data: invoiceDto(row) }, 201);
@@ -163,7 +167,7 @@ r.patch(
     const b = c.req.valid('json');
     const next = {
       due_date: b.dueDate ?? i.due_date,
-      late_fee: b.lateFee ?? i.late_fee,
+      late_fee: b.lateFee !== undefined ? ceilKes(b.lateFee) : i.late_fee,
       notes: b.notes ?? i.notes,
     };
     const total = i.amount + next.late_fee;

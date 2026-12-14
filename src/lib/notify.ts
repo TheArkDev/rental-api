@@ -90,6 +90,18 @@ export async function notifyStaff(env: Env, orgId: string, n: Omit<NotifyInput, 
   }
 }
 
+/** Landlords and full-access managers only (not view-only caretakers): used for requests that need a decision. */
+export async function notifyOwners(env: Env, orgId: string, n: Omit<NotifyInput, 'userId'>): Promise<void> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT id FROM users WHERE organization_id = ? AND role IN ('landlord','manager') AND access = 'full' AND is_active = 1`,
+    ).bind(orgId).all<{ id: string }>();
+    for (const u of results) await notifyUser(env, { ...n, userId: u.id, dedupe: n.dedupe ? `${n.dedupe}:${u.id}` : undefined });
+  } catch (e) {
+    console.error('notifyOwners failed', e);
+  }
+}
+
 /** Message sent to a freshly invited user (tenant or manager) with their one-time code. */
 export async function sendInvite(env: Env, o: { phone: string; name: string; orgName: string; code: string }) {
   const msg = `Hi ${o.name.split(' ')[0]}, ${o.orgName} invited you to ${APP(env)}. Open the app > "I have an invite code" and enter ${o.phone} with code ${o.code}. Valid 7 days.`;

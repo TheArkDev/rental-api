@@ -5,7 +5,7 @@ import { validate } from '../lib/validate';
 import { notFound } from '../lib/errors';
 import { audit } from '../lib/audit';
 import { isoDate, isoMonth } from '../lib/dates';
-import { staffGuard, orgOf } from '../lib/ctx';
+import { fullStaffGuard, orgOf } from '../lib/ctx';
 import { kesPositive, toKes } from '../lib/money';
 import { assertOwnUploads, fileUrl } from '../lib/storage';
 
@@ -18,7 +18,7 @@ const dto = (e: any) => ({
 const SELECT = `SELECT e.*, p.name AS property_name FROM expenses e LEFT JOIN properties p ON p.id = e.property_id`;
 
 const r = new Hono<AppEnv>();
-r.use('*', staffGuard);
+r.use('*', fullStaffGuard);
 
 r.get(
   '/',

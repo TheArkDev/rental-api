@@ -4,13 +4,20 @@ import { signJwt, verifyJwt } from './crypto';
 
 export type ReceiptData = {
   receiptNumber: string; paidAt: string; amount: number; method: string; reference: string | null; kind: string;
-  invoiceNumber: string | null; periodStart: string | null; periodEnd: string | null; balanceAfter: number | null;
+  invoiceNumber: string | null; description: string; periodStart: string | null; periodEnd: string | null; balanceAfter: number | null;
   tenantName: string | null; unit: string | null; property: string | null; organization: string; organizationPhone: string | null;
+};
+
+const LABEL: Record<string, string> = { water: 'Water bill', garbage: 'Garbage collection', utility_deposit: 'Electricity & water deposit (refundable)', charge: 'Charge', rent: 'Rent' };
+const describe = (r: any): string => {
+  if (r.kind === 'deposit') return 'Security deposit (refundable)';
+  const base = LABEL[r.invoice_kind ?? ''] ?? 'Rent';
+  return r.invoice_number ? `${base}, invoice ${r.invoice_number}` : base;
 };
 
 export async function loadReceipt(env: Env, paymentId: string, orgId: string, tenantUserId?: string): Promise<ReceiptData | null> {
   const r = await env.DB.prepare(
-    `SELECT pay.*, o.name AS org_name, o.phone AS org_phone, i.invoice_number, i.period_start, i.period_end, i.total_amount, i.amount_paid,
+    `SELECT pay.*, o.name AS org_name, o.phone AS org_phone, i.invoice_number, i.kind AS invoice_kind, i.notes AS invoice_notes, i.period_start, i.period_end, i.total_amount, i.amount_paid,
             tu.full_name AS tenant_name, un.unit_number, p.name AS property_name, t.user_id AS tenant_user
      FROM payments pay
      JOIN organizations o ON o.id = pay.organization_id
@@ -25,7 +32,7 @@ export async function loadReceipt(env: Env, paymentId: string, orgId: string, te
   if (tenantUserId && r.tenant_user !== tenantUserId) return null; // tenants only see their own receipts
   return {
     receiptNumber: r.receipt_number, paidAt: r.paid_at, amount: toKes(r.amount), method: r.payment_method, reference: r.transaction_ref,
-    kind: r.kind, invoiceNumber: r.invoice_number ?? null, periodStart: r.period_start ?? null, periodEnd: r.period_end ?? null,
+    kind: r.kind, description: describe(r), invoiceNumber: r.invoice_number ?? null, periodStart: r.period_start ?? null, periodEnd: r.period_end ?? null,
     balanceAfter: r.total_amount != null ? toKes(Math.max(0, r.total_amount - r.amount_paid)) : null,
     tenantName: r.tenant_name, unit: r.unit_number, property: r.property_name, organization: r.org_name, organizationPhone: r.org_phone,
   };
@@ -48,7 +55,7 @@ table{width:100%;border-collapse:collapse}td{padding:8px 0;border-top:1px solid 
 <div class="amt">KES ${fmt(r.amount)} <span class="paid">PAID</span></div>
 <table>${row('Receipt no.', r.receiptNumber)}${row('Date', new Date(r.paidAt).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }))}
 ${row('Received from', r.tenantName)}${row('Property', r.property && r.unit ? `${r.property} · ${r.unit}` : r.property)}
-${row('For', r.kind === 'deposit' ? 'Security deposit' : r.invoiceNumber ? `Invoice ${r.invoiceNumber}` : 'Rent')}
+${row('For', r.description)}
 ${row('Period', r.periodStart ? `${r.periodStart} to ${r.periodEnd}` : null)}${row('Method', r.method.replace('_', ' '))}${row('Reference', r.reference)}
 ${row('Balance on invoice', r.balanceAfter != null ? `KES ${fmt(r.balanceAfter)}` : null)}</table>
 <p class="muted" style="margin-top:20px">Computer generated receipt. Use your browser's Print &rarr; Save as PDF to keep a copy.</p></div></body></html>`;

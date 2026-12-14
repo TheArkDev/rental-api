@@ -14,7 +14,8 @@ export async function initiateStk(
   if (!phone) throw badRequest('Enter a valid Safaricom number (e.g. 0712345678)', 'invalid_phone');
 
   const inv = await env.DB.prepare(
-    `SELECT i.id, i.invoice_number, i.status, i.total_amount, i.amount_paid, t.user_id AS tenant_user
+    `SELECT i.id, i.kind, i.invoice_number, i.status, i.total_amount, i.amount_paid, t.user_id AS tenant_user,
+            (SELECT g.payment_method || ': ' || COALESCE(g.payment_details, '') FROM garbage_services g JOIN units un ON un.property_id = g.property_id WHERE un.id = l.unit_id AND g.billing_mode = 'direct' AND g.is_active = 1) AS direct_garbage
      FROM invoices i JOIN leases l ON l.id = i.lease_id JOIN tenants t ON t.id = l.tenant_id
      WHERE i.id = ? AND i.organization_id = ?`,
   ).bind(o.invoiceId, o.orgId).first<any>();
@@ -22,6 +23,7 @@ export async function initiateStk(
   if (o.tenantUserId && inv.tenant_user !== o.tenantUserId) throw forbidden('This invoice does not belong to you');
   if (!['pending', 'partial', 'overdue'].includes(inv.status)) throw conflict('This invoice is not payable', 'invoice_closed');
 
+  if (inv.kind === 'garbage' && inv.direct_garbage) throw conflict(`Garbage is paid directly to the collector (${inv.direct_garbage}). Your landlord records it and a receipt is generated.`, 'pay_collector');
   const outstanding = inv.total_amount - inv.amount_paid;
   if (outstanding <= 0) throw conflict('This invoice is already fully paid', 'already_paid');
 
@@ -35,7 +37,7 @@ export async function initiateStk(
   ).bind(o.invoiceId, new Date(Date.now() - 60_000).toISOString()).first();
   if (recent) throw tooMany('A payment prompt was just sent. Check your phone or wait a minute before retrying.', 'stk_pending');
 
-  const res = await stkPush(env, { phone, amountKes, reference: inv.invoice_number, description: 'Rent' });
+  const res = await stkPush(env, { phone, amountKes, reference: inv.invoice_number, description: inv.kind === 'rent' ? 'Rent' : 'Payment' });
   await env.DB.prepare(
     `INSERT INTO mpesa_transactions (id, organization_id, invoice_id, user_id, phone, amount, merchant_request_id, checkout_request_id)
      VALUES (?,?,?,?,?,?,?,?)`,

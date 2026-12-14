@@ -84,6 +84,8 @@ r.patch(
       unit_number: b.unitNumber, floor: b.floor, bedrooms: b.bedrooms, bathrooms: b.bathrooms,
       size_sqm: b.sizeSqm, rent_amount: b.rentAmount, deposit_amount: b.depositAmount,
       amenities: b.amenities ? JSON.stringify(b.amenities) : undefined, notes: b.notes,
+      water_meter_no: b.waterMeterNo === undefined ? undefined : (b.waterMeterNo || null),
+      electricity_meter_no: b.electricityMeterNo === undefined ? undefined : (b.electricityMeterNo || null),
       status: b.status, updated_at: nowIso(),
     });
     try {

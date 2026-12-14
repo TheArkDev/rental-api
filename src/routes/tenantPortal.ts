@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../types';
 import { validate } from '../lib/validate';
-import { badRequest, conflict, notFound } from '../lib/errors';
+import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { today } from '../lib/dates';
 import { tenantGuard, tenantOf, userOf } from '../lib/ctx';
 import { toKes } from '../lib/money';
@@ -17,6 +17,11 @@ import { leaseDto } from './leases';
 import { CATEGORIES, createRequest, MAINT_SELECT, maintenanceDto, OPEN_STATUSES } from './maintenance';
 import { announcementDto, ANNOUNCEMENT_SELECT } from './announcements';
 import { createDocument, documentDto } from './documents';
+import { buildAgreement, onboardingDto } from '../lib/agreement';
+import { getUtilitySettings, insertReading, lastReading, submitWaterReading, utilityDto, waterBillDto } from '../lib/utilities';
+import { giveNotice, addMonths } from '../lib/notice';
+import { clearanceDto, settlement } from '../lib/clearance';
+import { isoDate } from '../lib/dates';
 
 const r = new Hono<AppEnv>();
 r.use('*', tenantGuard);
@@ -25,7 +30,7 @@ const OPEN_INV = `i.status IN ('pending','partial','overdue') AND i.amount_paid 
 
 async function activeLease(c: any, tenantId: string) {
   return c.env.DB.prepare(
-    `SELECT l.*, un.unit_number, un.bedrooms, un.bathrooms, un.id AS uid, p.id AS property_id, p.name AS property_name, p.address
+    `SELECT l.*, un.unit_number, un.bedrooms, un.bathrooms, un.id AS uid, un.water_meter_no, un.electricity_meter_no, p.id AS property_id, p.name AS property_name, p.address
      FROM leases l JOIN units un ON un.id = l.unit_id JOIN properties p ON p.id = un.property_id
      WHERE l.tenant_id = ? AND l.status = 'active' ORDER BY l.start_date DESC LIMIT 1`,
   ).bind(tenantId).first();
@@ -33,7 +38,23 @@ async function activeLease(c: any, tenantId: string) {
 
 const leaseView = (l: any) => l && ({
   ...leaseDto(l), unitNumber: l.unit_number, bedrooms: l.bedrooms, bathrooms: l.bathrooms, propertyName: l.property_name, address: l.address,
+  waterMeterNo: l.water_meter_no ?? null, electricityMeterNo: l.electricity_meter_no ?? null,   // the tenant sees both meter numbers
 });
+
+/** The lease the tenant is dealing with: the active one, else the newest draft they have been invited to sign. */
+const currentLease = (c: any, tenantId: string) => c.env.DB.prepare(
+  `SELECT l.*, un.unit_number, un.water_meter_no, un.electricity_meter_no, un.property_id
+   FROM leases l JOIN units un ON un.id = l.unit_id WHERE l.tenant_id = ? AND l.status IN ('draft','active')
+   ORDER BY (l.status = 'active') DESC, l.start_date DESC LIMIT 1`,
+).bind(tenantId).first();
+
+async function onboardingState(c: any, tenantId: string) {
+  const l: any = await currentLease(c, tenantId);
+  if (!l) return { required: false, status: null, leaseId: null };
+  const o: any = await c.env.DB.prepare('SELECT status, review_note FROM lease_onboarding WHERE lease_id = ?').bind(l.id).first();
+  const status = o?.status ?? 'pending';
+  return { required: status === 'pending' || status === 'changes_requested', status, leaseId: l.id, reviewNote: o?.review_note ?? null };
+}
 
 // GET /api/tenant/dashboard
 r.get('/dashboard', async (c) => {
@@ -60,6 +81,7 @@ r.get('/dashboard', async (c) => {
       openMaintenance: (maint!.results[0] as any).n,
       unreadNotifications: (unread!.results[0] as any).n,
       management: org!.results[0] ?? null,
+      onboarding: await onboardingState(c, t.id),
       announcements: (ann!.results as any[]).map(announcementDto),
     },
   });
@@ -69,7 +91,7 @@ r.get('/dashboard', async (c) => {
 r.get('/lease', async (c) => {
   const t = await tenantOf(c);
   const l: any = await activeLease(c, t.id);
-  return c.json({ data: { ...leaseView(l), documentUrl: l?.document_key ? `/api/files/${l.document_key}` : null } });
+  return c.json({ data: { ...leaseView(l), documentUrl: l?.document_key ? `/api/files/${l.document_key}` : null, earliestVacateDate: l ? addMonths(today(), 1) : null } });
 });
 
 // GET /api/tenant/invoices
@@ -222,6 +244,126 @@ r.get('/announcements', async (c) => {
   const { results } = await c.env.DB.prepare(`${ANNOUNCEMENT_SELECT} WHERE a.organization_id = ? AND (a.property_id IS NULL OR a.property_id = ?) ORDER BY a.created_at DESC LIMIT 50`)
     .bind(t.organization_id, lease?.property_id ?? null).all();
   return c.json({ data: results.map(announcementDto) });
+});
+
+// ---- lease agreement + first-login onboarding ----
+// GET /api/tenant/lease-agreement — everything the tenant is agreeing to, before and after signing
+r.get('/lease-agreement', async (c) => {
+  const t = await tenantOf(c);
+  const l: any = await currentLease(c, t.id);
+  if (!l) throw notFound('You do not have a lease yet');
+  return c.json({ data: await buildAgreement(c.env, l.id, t.organization_id) });
+});
+
+// GET /api/tenant/onboarding — { required } is true on the first login (and again if the landlord asks for changes)
+r.get('/onboarding', async (c) => {
+  const t = await tenantOf(c);
+  const st = await onboardingState(c, t.id);
+  const o = st.leaseId ? await c.env.DB.prepare('SELECT * FROM lease_onboarding WHERE lease_id = ?').bind(st.leaseId).first() : null;
+  return c.json({ data: { ...st, submission: onboardingDto(o) } });
+});
+
+const keyList = z.array(z.string().min(10)).max(6).default([]);
+// POST /api/tenant/onboarding — upload keys come from POST /api/files
+r.post(
+  '/onboarding',
+  validate('json', z.object({
+    agreed: z.literal(true, { errorMap: () => ({ message: 'You must accept the lease agreement' }) }),
+    signedPaperKey: z.string().min(10),
+    idKeys: z.array(z.string().min(10)).min(1).max(4),
+    noDefects: z.boolean().default(false),
+    conditionItems: z.array(z.object({ item: z.string().trim().min(2).max(120), description: z.string().trim().max(500).optional(), photoKeys: keyList })).max(40).default([]),
+    waterReading: z.number().min(0).max(100_000_000).optional(), waterPhotoKey: z.string().min(10).optional(),
+    electricityReading: z.number().min(0).max(100_000_000).optional(), electricityPhotoKey: z.string().min(10).optional(),
+  }).refine((b) => b.noDefects || b.conditionItems.length > 0, { message: 'List what is broken or tick that everything is in good condition', path: ['conditionItems'] })),
+  async (c) => {
+    const t = await tenantOf(c);
+    const b = c.req.valid('json');
+    const l: any = await currentLease(c, t.id);
+    if (!l) throw notFound('You do not have a lease yet');
+    const existing: any = await c.env.DB.prepare('SELECT * FROM lease_onboarding WHERE lease_id = ?').bind(l.id).first();
+    if (existing && (existing.status === 'submitted' || existing.status === 'approved')) throw conflict('Your documents were already submitted', 'already_submitted');
+    if (l.water_meter_no && b.waterReading == null) throw badRequest('Enter the water meter reading as it is today', 'reading_required');
+    const photoKeys = b.conditionItems.flatMap((i) => i.photoKeys);
+    const all = [b.signedPaperKey, ...b.idKeys, ...photoKeys, ...(b.waterPhotoKey ? [b.waterPhotoKey] : []), ...(b.electricityPhotoKey ? [b.electricityPhotoKey] : [])];
+    await assertOwnUploads(c.env, userOf(c), all);
+    if (b.waterReading != null) {
+      const prev = await lastReading(c.env, l.unit_id, 'water');
+      if (prev && b.waterReading < prev.reading) throw unprocessable(`The reading cannot be lower than the last one on record (${prev.reading}). Check the meter and try again.`, 'reading_lower');
+    }
+    const now = new Date().toISOString();
+    const stmts = [
+      c.env.DB.prepare('DELETE FROM meter_readings WHERE lease_id = ? AND source = ?').bind(l.id, 'move_in'),   // a re-submission replaces the earlier move-in readings
+      existing
+        ? c.env.DB.prepare(`UPDATE lease_onboarding SET status = 'submitted', agreed_at = ?, signed_paper_key = ?, id_keys = ?, no_defects = ?, condition_items = ?, water_reading = ?, water_photo_key = ?, electricity_reading = ?, electricity_photo_key = ?, submitted_at = ?, updated_at = ? WHERE lease_id = ?`)
+            .bind(now, b.signedPaperKey, JSON.stringify(b.idKeys), b.noDefects ? 1 : 0, JSON.stringify(b.conditionItems), b.waterReading ?? null, b.waterPhotoKey ?? null, b.electricityReading ?? null, b.electricityPhotoKey ?? null, now, now, l.id)
+        : c.env.DB.prepare(`INSERT INTO lease_onboarding (id, organization_id, lease_id, tenant_id, status, agreed_at, signed_paper_key, id_keys, no_defects, condition_items, water_reading, water_photo_key, electricity_reading, electricity_photo_key, submitted_at) VALUES (?,?,?,?, 'submitted', ?,?,?,?,?,?,?,?,?,?)`)
+            .bind(crypto.randomUUID(), t.organization_id, l.id, t.id, now, b.signedPaperKey, JSON.stringify(b.idKeys), b.noDefects ? 1 : 0, JSON.stringify(b.conditionItems), b.waterReading ?? null, b.waterPhotoKey ?? null, b.electricityReading ?? null, b.electricityPhotoKey ?? null, now),
+    ];
+    const date = today();
+    if (b.waterReading != null) stmts.push(insertReading(c.env, { orgId: t.organization_id, unitId: l.unit_id, leaseId: l.id, type: 'water', meterNo: l.water_meter_no, reading: b.waterReading, date, photoKey: b.waterPhotoKey, source: 'move_in', by: t.user_id }));
+    if (b.electricityReading != null) stmts.push(insertReading(c.env, { orgId: t.organization_id, unitId: l.unit_id, leaseId: l.id, type: 'electricity', meterNo: l.electricity_meter_no, reading: b.electricityReading, date, photoKey: b.electricityPhotoKey, source: 'move_in', by: t.user_id }));
+    await c.env.DB.batch(stmts);
+    // file them with the tenant's documents so staff find them in one place
+    const u = userOf(c);
+    await createDocument(c.env, { orgId: t.organization_id, user: u, key: b.signedPaperKey, name: 'Signed lease (paper)', relatedType: 'lease', relatedId: l.id, tenantId: t.id });
+    for (const [i, k] of b.idKeys.entries()) await createDocument(c.env, { orgId: t.organization_id, user: u, key: k, name: `National ID copy ${i + 1}`, relatedType: 'id', tenantId: t.id });
+    for (const it of b.conditionItems) for (const k of it.photoKeys) await createDocument(c.env, { orgId: t.organization_id, user: u, key: k, name: `Condition: ${it.item}`, relatedType: 'inspection', relatedId: l.id, tenantId: t.id });
+    await notifyStaff(c.env, t.organization_id, { type: 'onboarding', title: 'Move-in documents submitted', body: `A tenant submitted the signed lease, ID and condition report for unit ${l.unit_number}.`, data: { leaseId: l.id } });
+    return c.json({ data: { ...(await onboardingState(c, t.id)), submission: onboardingDto(await c.env.DB.prepare('SELECT * FROM lease_onboarding WHERE lease_id = ?').bind(l.id).first()) } }, 201);
+  },
+);
+
+// ---- water bill: record the meter reading ----
+// GET /api/tenant/water
+r.get('/water', async (c) => {
+  const t = await tenantOf(c);
+  const l: any = await activeLease(c, t.id);
+  if (!l) return c.json({ data: null });
+  const [s, last, { results }] = await Promise.all([
+    getUtilitySettings(c.env, t.organization_id, l.property_id),
+    lastReading(c.env, l.unit_id, 'water'),
+    c.env.DB.prepare('SELECT * FROM water_bills WHERE lease_id = ? ORDER BY period DESC LIMIT 12').bind(l.id).all<any>(),
+  ]);
+  const bills = results.map(waterBillDto);
+  return c.json({ data: {
+    meterNo: l.water_meter_no ?? null, settings: utilityDto(s), lastReading: last?.reading ?? null, lastReadingDate: last?.reading_date ?? null,
+    awaitingReading: bills.find((b) => b.status === 'awaiting_reading') ?? null, canRecord: !!l.water_meter_no, bills,
+  } });
+});
+
+// POST /api/tenant/water/readings { reading, photoKey? }
+r.post('/water/readings', validate('json', z.object({ reading: z.number().min(0).max(100_000_000), photoKey: z.string().min(10).optional() })), async (c) => {
+  const t = await tenantOf(c);
+  const b = c.req.valid('json');
+  const l: any = await activeLease(c, t.id);
+  if (!l) throw conflict('You need an active lease to record a reading', 'no_active_lease');
+  if (!l.water_meter_no) throw conflict('No water meter number is set for your unit. Ask your landlord.', 'no_meter');
+  if (b.photoKey) await assertOwnUploads(c.env, userOf(c), [b.photoKey]);
+  return c.json({ data: await submitWaterReading(c.env, { orgId: t.organization_id, leaseId: l.id, reading: b.reading, photoKey: b.photoKey, source: 'tenant', by: t.user_id }) }, 201);
+});
+
+// ---- ending the lease ----
+// POST /api/tenant/lease/notice { vacateDate, reason? } — at least one month from today
+r.post('/lease/notice', validate('json', z.object({ vacateDate: isoDate, reason: z.string().trim().max(500).optional() })), async (c) => {
+  const t = await tenantOf(c);
+  const b = c.req.valid('json');
+  const l: any = await activeLease(c, t.id);
+  if (!l) throw conflict('You do not have an active lease', 'no_active_lease');
+  const res = await giveNotice(c.env, { orgId: t.organization_id, leaseId: l.id, vacateDate: b.vacateDate, reason: b.reason, enforceMinNotice: true, byUserId: t.user_id, byTenant: true });
+  return c.json({ data: res }, 201);
+});
+
+// GET /api/tenant/clearance — status of the move-out check and deposit refund
+r.get('/clearance', async (c) => {
+  const t = await tenantOf(c);
+  const l: any = await c.env.DB.prepare(`SELECT * FROM leases WHERE tenant_id = ? AND status IN ('active','terminated') ORDER BY start_date DESC LIMIT 1`).bind(t.id).first();
+  if (!l) return c.json({ data: null });
+  const x = await c.env.DB.prepare('SELECT * FROM lease_clearances WHERE lease_id = ?').bind(l.id).first();
+  if (x) return c.json({ data: { stage: (x as any).status, ...clearanceDto(x) } });
+  const s = await settlement(c.env, l, { damagesTotal: 0, finalWater: 0 });
+  return c.json({ data: { stage: l.vacate_date ? 'awaiting_clearance' : 'none', vacateDate: l.vacate_date,
+    expectedRefundBeforeDamages: toKes(s.refund), securityDepositPaid: toKes(s.securityPaid), utilityDepositPaid: toKes(s.utilityPaid), outstanding: toKes(s.outstanding) } });
 });
 
 export default r;

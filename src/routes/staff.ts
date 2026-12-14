@@ -8,9 +8,10 @@ import { normalizeKePhone } from '../lib/phone';
 import { ownerGuard, orgOf } from '../lib/ctx';
 import { prepareResetInsert } from '../lib/invite';
 import { sendInvite } from '../lib/notify';
+import { effectiveRole } from '../lib/roles';
 
 const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
-const dto = (u: any) => ({ id: u.id, fullName: u.full_name, role: u.role, phone: u.phone, email: u.email, isActive: !!u.is_active, lastLoginAt: u.last_login_at, activated: !!u.password_hash });
+const dto = (u: any) => ({ id: u.id, fullName: u.full_name, role: effectiveRole(u), phone: u.phone, email: u.email, isActive: !!u.is_active, lastLoginAt: u.last_login_at, activated: !!u.password_hash });
 
 const r = new Hono<AppEnv>();
 r.use('*', ownerGuard);
@@ -28,6 +29,7 @@ r.post(
     fullName: z.string().trim().min(2).max(120),
     phone: z.string().transform((v, ctx) => { const p = normalizeKePhone(v); if (!p) ctx.addIssue({ code: 'custom', message: 'Invalid Kenyan phone number' }); return p as string; }),
     email: z.string().email().toLowerCase().optional(),
+    role: z.enum(['manager', 'caretaker']).default('manager'),   // a caretaker is view-only
   })),
   async (c) => {
     const b = c.req.valid('json');
@@ -36,12 +38,12 @@ r.post(
     const id = crypto.randomUUID();
     const invite = await prepareResetInsert(c.env, id, INVITE_TTL_MS);
     await c.env.DB.batch([
-      c.env.DB.prepare(`INSERT INTO users (id, organization_id, role, full_name, email, phone) VALUES (?,?,'manager',?,?,?)`).bind(id, orgOf(c), b.fullName, b.email ?? null, b.phone),
+      c.env.DB.prepare(`INSERT INTO users (id, organization_id, role, access, full_name, email, phone) VALUES (?,?,'manager',?,?,?,?)`).bind(id, orgOf(c), b.role === 'caretaker' ? 'view_only' : 'full', b.fullName, b.email ?? null, b.phone),
       invite.stmt,
     ]);
     const org = await c.env.DB.prepare('SELECT name FROM organizations WHERE id = ?').bind(orgOf(c)).first<{ name: string }>();
     await sendInvite(c.env, { phone: b.phone, name: b.fullName, orgName: org?.name ?? 'your landlord', code: invite.displayCode });
-    await audit(c, { orgId: orgOf(c), userId: c.get('user').id, action: 'staff.invite', entityType: 'user', entityId: id });
+    await audit(c, { orgId: orgOf(c), userId: c.get('user').id, action: `staff.invite.${b.role}`, entityType: 'user', entityId: id });
     const row = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
     return c.json({ data: { ...dto(row), devInviteCode: c.env.ENVIRONMENT !== 'production' ? invite.displayCode : undefined } }, 201);
   },

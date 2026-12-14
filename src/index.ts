@@ -24,6 +24,11 @@ import expenseRoutes from './routes/expenses';
 import organizationRoutes from './routes/organizations';
 import staffRoutes from './routes/staff';
 import tenantPortalRoutes from './routes/tenantPortal';
+import utilityRoutes from './routes/utilities';
+import chargeRoutes from './routes/charges';
+import garbageRoutes from './routes/garbage';
+import clearanceRoutes from './routes/clearances';
+import changeRequestRoutes from './routes/changeRequests';
 import { runDaily } from './lib/invoicing';
 
 const app = new Hono<AppEnv>();
@@ -34,16 +39,17 @@ app.use('/api/*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-T
 // (kept for compatibility; same answer as /api/health)
 
 // Public liveness + schema check. `build` changes whenever the API code changes, so you can tell what is deployed.
-const BUILD = '2026-12-03.1';
+const BUILD = '2026-12-14.1';
 const health = async (c: Context<AppEnv>) => {
   let schemaUpToDate = false;
   let detail: string | undefined;
   try {
     const row = await c.env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM pragma_table_info('payments') WHERE name = 'kind') AS kind,
-              (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'announcements') AS ann`,
-    ).first<{ kind: number; ann: number }>();
-    schemaUpToDate = !!row && row.kind > 0 && row.ann > 0;
+              (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'announcements') AS ann,
+              (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'lease_clearances') AS clr`,
+    ).first<{ kind: number; ann: number; clr: number }>();
+    schemaUpToDate = !!row && row.kind > 0 && row.ann > 0 && row.clr > 0;
   } catch (e) {
     detail = String((e as Error)?.message ?? e).slice(0, 200);
   }
@@ -76,6 +82,11 @@ app.route('/api/expenses', expenseRoutes);
 app.route('/api/organizations', organizationRoutes);
 app.route('/api/staff', staffRoutes);
 app.route('/api/tenant', tenantPortalRoutes);
+app.route('/api/utilities', utilityRoutes);
+app.route('/api/charges', chargeRoutes);
+app.route('/api/garbage', garbageRoutes);
+app.route('/api/clearances', clearanceRoutes);
+app.route('/api/change-requests', changeRequestRoutes);
 app.route('/api', publicRoutes); // unauthenticated: M-Pesa callback, receipt links
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Route not found' } }, 404));

@@ -30,6 +30,14 @@ export async function assertOwnUploads(env: Env, user: AuthUser, keys: string[])
 export async function canReadFile(env: Env, user: AuthUser, key: string): Promise<boolean> {
   if (!isFileKey(key) || !user.orgId || !key.startsWith(`${user.orgId}/`)) return false;
   if (user.role === 'landlord' || user.role === 'manager') return true;
+  if (user.role === 'caretaker') {
+    // view-only staff may see photos, meter pictures and the lease paper, but never a copy of a tenant's national ID
+    const isId = await env.DB.prepare(
+      `SELECT 1 WHERE EXISTS (SELECT 1 FROM documents WHERE file_key = ?1 AND related_type = 'id')
+          OR EXISTS (SELECT 1 FROM lease_onboarding WHERE id_keys LIKE ?2)`,
+    ).bind(key, `%${key}%`).first();
+    return !isId;
+  }
   if (user.role !== 'tenant') return false;
   if (key.split('/')[1] === user.id) return true; // their own upload
   const t = await env.DB.prepare('SELECT id FROM tenants WHERE user_id = ?').bind(user.id).first<{ id: string }>();
